@@ -663,6 +663,61 @@ float ads1220_rawconversion_to_voltage(int32_t raw_code)
 
 
 
+/*
+Measure the voltage of one ADS1220 differential input pair.
+
+input:
+    ADS1220_CABLE_SELECT    -> AIN0 - AIN1
+    ADS1220_RESISTOR_SELECT -> AIN2 - AIN3
+
+voltage:
+    Pointer to the variable receiving the measured voltage.
+
+Returns true on success.
+Returns false if any step fails; the output remains unchanged.
+
+Call ads1220_init() successfully before using this function.
+*/
+bool ads1220_measure_input(ads1220_input_type input, float *voltage)
+{
+    int32_t raw_code;
+
+    // Verify that the caller supplied a valid output pointer.
+    if (voltage == NULL)
+    {
+        return false;
+    }
+
+    // Select the differential input pair.
+    if (!ads1220_select_input(input))
+    {
+        return false;
+    }
+
+    // Start a new conversion on the selected input.
+    if (!ads1220_start_conversion())
+    {
+        return false;
+    }
+
+    // Wait up to 100 ms for the conversion to finish.
+    if (!ads1220_wait_drdy(100U))
+    {
+        return false;
+    }
+
+    // Read the ADC result as a signed 32-bit integer.
+    if (!ads1220_readraw24bit_generate32bitsigned(&raw_code))
+    {
+        return false;
+    }
+
+    // Convert the result into volts and update the caller's variable.
+    *voltage = ads1220_rawconversion_to_voltage(raw_code);
+
+    return true;
+}
+
 
 
 // bool ads1220_wait_drdy(uint32_t timeout_ms);

@@ -35,6 +35,7 @@ typedef enum
     ADS1220_RESISTOR_SELECT=1
 } ads1220_input_type;
 
+bool ads1220_measure_input(ads1220_input_type input, float *voltage);
 
 bool ads1220_select_input(ads1220_input_type input);
 
