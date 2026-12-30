@@ -1,0 +1,433 @@
+CABLE TESTER — I2C RELAY VERSION
+================================
+
+STATUS:
+[IMPLEMENTED] = exists in your uploaded project or was added afterward
+[PARTIAL]     = only part of the functionality exists
+[TO ADD]      = missing from the uploaded project
+
+The relay functions below are the intended replacement for mux control.
+They are not present in the uploaded G474 project.
+
+
+1. HARDWARE ARRANGEMENT
+-----------------------
+
+STM32
+  |
+  +--> I2C GPIO expanders
+         |
+         +--> ULN drivers
+                |
+                +--> Relay boards
+
+Expander 0x20 — address bits A2/A1/A0 = 000
+  Relay channels 1-16 --> Cable side A, conductors 1-16
+
+Expander 0x21 — address bits A2/A1/A0 = 001
+  Relay channels 1-16 --> Cable side B, conductors 1-16
+
+Expander 0x22 — address bits A2/A1/A0 = 010
+  Relay channels 1-4  --> Cable side A, conductors 17-20
+  Relay channels 9-12 --> Cable side B, conductors 17-20
+
+Side A relay COM terminals --> 3.3 V
+Side B relay COM terminals --> FET drain
+Relay NO terminals        --> Individual cable conductors
+
+Only one relay on each side is commanded ON at a time.
+
+ADS1220 sense connections remain fixed to the common nodes.
+Relay-contact and wiring resistance are included in this
+measurement arrangement and require calibration.
+
+
+2. STARTUP
+-----------
+
+main()
+  |
+  +--> HAL_Init()                                  [IMPLEMENTED]
+  +--> SystemClock_Config()                        [IMPLEMENTED]
+  +--> MX_GPIO_Init()                              [NEEDS RELAY PIN UPDATE]
+  +--> Initialize ADC and SPI peripherals          [IMPLEMENTED]
+  |
+  +--> cable_tester_init()                         [PARTIAL]
+         |
+         +--> enter_safe_state()                  [NEEDS RELAY VERSION]
+         |      |
+         |      +--> Turn LEDs and buzzer OFF
+         |      +--> Deselect ADS1220
+         |      +--> Set display controls safely
+         |
+         +--> relay_control_init()                [TO ADD]
+         |      |
+         |      +--> relay_i2c_bus_init()
+         |      +--> Preload expander outputs OFF
+         |      +--> Configure expander directions
+         |      +--> Confirm initialization succeeded
+         |
+         +--> ads1220_init(&hspi3)                 [IMPLEMENTED]
+         +--> calibration_load()                  [TO ADD]
+         +--> encoder_init()                      [TO ADD]
+         +--> selector_init()                     [TO ADD]
+         +--> selector_read()                     [TO ADD]
+         +--> display_ui_init()                   [TO ADD]
+         |
+         +--> Apply selector configuration
+         +--> Enter READY or parameter-adjustment state
+
+Any initialization failure:
+  --> Enter ERROR state
+  --> Attempt relay_all_off()
+  --> Show error and activate error indication
+
+NOTE:
+Relay contacts cannot be commanded OFF over I2C until the
+bus is working. Hardware must also default the relays OFF.
+
+
+3. RELAY DRIVER
+----------------
+
+relay_control_init()                              [TO ADD]
+  |
+  +--> relay_i2c_bus_init()
+  |      |
+  |      +--> Release SCL and SDA HIGH
+  |      +--> Check that the bus is idle
+  |      +--> Prepare software-I2C timing
+  |
+  +--> Initialize expanders 0x20, 0x21 and 0x22
+         |
+         +--> write_reg()
+                |
+                +--> start_i2c()
+                +--> send_byte(address + WRITE)
+                +--> send_byte(register)
+                +--> send_byte(data)
+                +--> stop_i2c()
+                +--> Return success or failure
+
+Software-I2C pin assignment:
+  PB8 --> SCL
+  PB9 --> SDA
+
+Both pins:
+  Open-drain GPIO outputs
+  Initially HIGH
+  External pull-ups to 3.3 V
+
+This software driver does not use MX_I2C1_Init().
+A hardware-I2C driver would use different low-level functions.
+
+
+4. SELECT A RELAY PATH
+----------------------
+
+relay_select_a(a)                                 [TO ADD]
+  |
+  +--> Validate conductor number 1-20
+  +--> relay_release_b()
+  +--> Switch previous A OFF and selected A ON
+  +--> Wait once for relay settling
+
+relay_select_b(b)                                 [TO ADD]
+  |
+  +--> Validate conductor number 1-20
+  +--> Keep selected A unchanged
+  +--> Switch previous B OFF and selected B ON
+  +--> Wait once for relay settling
+
+relay_select_path(a, b)                           [TO ADD]
+  |
+  +--> Validate both conductor numbers
+  +--> Command the required A and B outputs
+  +--> Wait once for both sides to settle
+
+relay_all_off()                                  [TO ADD]
+  |
+  +--> Command all relay outputs OFF
+  +--> Return communication status
+
+Switching principle:
+  Old relay OFF and next relay ON are commanded together
+  in one bank write, or in back-to-back writes.
+  One shared settling delay follows.
+  Initial delay: 30 ms, to be verified on the hardware.
+
+
+5. ADC VOLTAGE MEASUREMENT
+--------------------------
+
+ads1220_measure_input(input, &voltage)            [IMPLEMENTED]
+  |
+  +--> ads1220_select_input()
+  +--> ads1220_start_conversion()
+  +--> ads1220_wait_drdy()
+  +--> ads1220_readraw24bit_generate32bitsigned()
+  +--> ads1220_rawconversion_to_voltage()
+  +--> Return measured voltage or failure
+
+
+6. RESISTANCE MEASUREMENT
+-------------------------
+
+measure_resistance()                             [TO ADD]
+  |
+  +--> measure_voltages()
+  |      |
+  |      +--> measure_sense_voltage()
+  |      |      |
+  |      |      +--> ads1220_measure_input(AIN2-AIN3)
+  |      |
+  |      +--> measure_cable_voltage()
+  |             |
+  |             +--> ads1220_measure_input(AIN0-AIN1)
+  |
+  +--> calculate_test_current()
+  |      |
+  |      +--> Current = sense voltage / 200 ohms
+  |
+  +--> calculate_resistance()
+         |
+         +--> Resistance = cable voltage / current
+
+Reject invalid measurements and insufficient current.
+Do not calculate resistance for an open path.
+
+
+7. READY AND CABLE PRESENCE
+---------------------------
+
+cable_tester_process()                           [TO ADD]
+  |
+  +--> READY state
+         |
+         +--> Display "INSERT CABLE"
+         +--> Blink blue LED
+         +--> presence_scanner_process()
+                |
+                +--> At the scheduled check:
+                |      Select a candidate A-B path
+                |      Measure sense voltage
+                |
+                +--> One valid connected path found?
+                       |
+                       +--> NO: continue scanning
+                       +--> YES: enter TESTING
+
+Presence checks must not interfere with an active test.
+
+NOTE:
+The scheduler can check every 100 ms, but the software-I2C,
+relay settling and blocking ADC functions still take time.
+That alone does not make the complete checker non-blocking.
+
+
+8. COMPLETE CABLE TEST
+----------------------
+
+run_complete_cable_test()                         [TO ADD]
+  |
+  +--> Display "TESTING"
+  +--> Blink blue LED four times faster
+  +--> Clear previous results
+  |
+  +--> For each A conductor:
+  |      |
+  |      +--> relay_select_a(a)
+  |      |
+  |      +--> For each B conductor:
+  |             |
+  |             +--> relay_select_b(b)
+  |             |
+  |             +--> Is a equal to b?
+  |                    |
+  |                    +--> YES:
+  |                    |      measure_selected_diagonal()
+  |                    |      Obtain two valid resistance samples
+  |                    |      Retry failed samples within timeout
+  |                    |      Average valid results
+  |                    |      Apply calibration correction
+  |                    |
+  |                    +--> NO:
+  |                           measure_selected_continuity()
+  |                           Obtain one valid continuity sample
+  |                           Retry failures within timeout
+  |
+  +--> Store every A-B connection result
+  +--> relay_all_off()
+  +--> classify_test_results()
+         |
+         +--> Normal
+         +--> Open
+         +--> Crossed
+         +--> Shorted
+         +--> Resistance above tolerance
+         +--> Measurement or communication fault
+
+An open diagonal is identified from a valid sense reading;
+it cannot provide two valid resistance measurements.
+
+For N conductors, the connection matrix contains N x N pairs.
+Hold A selected while scanning B across each row.
+
+
+9. RESULTS AND RETEST
+---------------------
+
+Completed test
+  |
+  +--> Turn blue LED OFF
+  +--> display_ui_show_results()
+  |
+  +--> PASS:
+  |      Two short beeps
+  |      Green LED remains ON until cable removal
+  |
+  +--> FAIL:
+         Continuous beep for two seconds
+         Red LED remains ON until retest or cable removal
+
+While in RESULTS:
+  |
+  +--> Re-test button pressed?
+  |      +--> Run the complete test again
+  |
+  +--> Cable removed?
+  |      +--> Turn result LEDs OFF
+  |      +--> Return to READY / INSERT CABLE
+  |
+  +--> More than eight conductors?
+         +--> Use joystick for additional result pages
+
+Removal checks should use known connected paths.
+A change in one path does not necessarily prove that
+the entire cable has been unplugged.
+
+
+10. SELECTOR AND ENCODER
+------------------------
+
+selector_process()                               [TO ADD]
+  |
+  +--> Detect a stable selector position
+  +--> Short beep and blue blink on accepted change
+  |
+  +--> Position 1: 20 m, AWG24, 8-pin cable
+  +--> Position 2: 15 m, AWG24, 8-pin cable
+  +--> Position 3: Custom cable length
+  +--> Position 4: Custom pin count
+  +--> Position 5: Custom resistance
+  +--> Position 6: Calibration
+
+encoder_process()                                [TO ADD]
+  |
+  +--> Rotation:
+  |      Change parameter
+  |      Update display
+  |      Short beep and blue blink
+  |
+  +--> Press:
+         Confirm value
+         Longer beep and blue blink
+         Return to READY when configuration is complete
+
+
+11. CALIBRATION
+----------------
+
+process_calibration()                            [TO ADD]
+  |
+  +--> Connect calibration wire between A1 and B1
+  +--> relay_select_path(1, 1)
+  +--> Measure and display resistance
+  +--> Wait for encoder confirmation
+  +--> calibration_save()
+  +--> relay_all_off()
+  +--> Return to READY
+
+At startup:
+  calibration_load()
+
+During resistance testing:
+  Corrected resistance = measured resistance - correction
+
+A single correction assumes sufficiently stable relay contacts
+and similar path resistance. It does not remove all possible
+channel-to-channel differences.
+
+
+12. INDICATORS
+---------------
+
+indicator_start_pattern()                        [TO ADD]
+  |
+  +--> Configure LED output and timing
+  +--> Configure buzzer output and timing independently
+
+indicator_process()                              [TO ADD]
+  |
+  +--> Update LED and buzzer from elapsed time
+  +--> Called repeatedly from the main loop
+
+indicator_stop_pattern()                         [TO ADD]
+  |
+  +--> Stop patterns and turn outputs OFF
+
+The uploaded set_indicator_mode() is only partially implemented.
+
+
+13. MAIN LOOP
+--------------
+
+while (1)
+  |
+  +--> indicator_process()
+  +--> selector_process()
+  +--> encoder_process()
+  +--> cable_tester_process()
+         |
+         +--> INITIALIZATION
+         +--> PARAMETER ADJUSTMENT
+         +--> READY / CABLE PRESENCE
+         +--> TESTING
+         +--> RESULTS / RETEST / REMOVAL
+         +--> CALIBRATION
+         +--> ERROR
+
+Exact ownership of selector and encoder processing must be
+chosen once; do not process them twice per loop.
+
+
+NEXT FUNCTIONS TO IMPLEMENT
+============================
+
+1. measure_cable_voltage()
+2. measure_sense_voltage()
+3. measure_voltages()
+4. calculate_test_current()
+5. calculate_resistance()
+6. measure_resistance()
+7. Relay driver and expander initialization
+8. Relay A/B channel selection
+9. Averaging and continuity measurements
+10. Indicators, controls, display and calibration
+11. Presence scanning and complete matrix test
+12. Application state machine, removal and retest
+
+
+PROJECT CHANGES STILL REQUIRED
+================================
+
+- Replace mux safe-state calls with relay control.
+- Remove unused mux pin assignments.
+- Use the intended MCU project:
+  the uploaded ZIP currently targets STM32G474.
+- Match GPIO assignments to the actual relay hardware.
+- Initialize the ADC only after HAL and peripherals.
+- Correct ADS1220 AIN2-AIN3 selection to 0x50U.
+- Match ADC header declarations to implementation names.
+- Match ADC reference configuration to the physical reference.
+- Connect application initialization and main-loop processing.
