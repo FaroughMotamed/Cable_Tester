@@ -7,7 +7,9 @@
 #include <stdbool.h>
 
 
-bool measure_cable_voltage(float * cable_voltage);
+bool measure_cable_voltage(float *cable_voltage);
+
+bool measure_sense_voltage(float *sense_voltage);
 
 
 #endif

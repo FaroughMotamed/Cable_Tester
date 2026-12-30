@@ -7,7 +7,17 @@
 // Returns false on failure; the output remains unchanged.
 bool measure_cable_voltage(float *cable_voltage)
 {
-    return ads1220_measure_input(ADS1220_CABLE_SELECT,
-                                cable_voltage);
+    return ads1220_measure_input(ADS1220_CABLE_SELECT, cable_voltage);
 }
+
+
+// Measure the voltage across the 200-ohm sense resistor.
+// Returns false on failure.
+bool measure_sense_voltage(float *sense_voltage)
+{
+    return ads1220_measure_input(ADS1220_RESISTOR_SELECT, sense_voltage);
+}
+
+
+
 
